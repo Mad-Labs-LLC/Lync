@@ -216,6 +216,11 @@ local function getHost(): string
 	return "http://127.0.0.1:" .. BUILD.Port
 end
 
+-- The plugin routes server requests through lyncGet to wait out Studio's HTTP request cap; Lune has no such cap
+local function lyncGet(headers: {[string]: string}): string
+	return HttpService:GetAsync(getHost(), false, headers)
+end
+
 local function setScriptSourceLive(container, lua: string)
 	container.Source = (lua:gsub("\r", ""))
 end
