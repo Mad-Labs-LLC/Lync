@@ -336,6 +336,41 @@ function assignMap(robloxPath, mapDetails, mtimeMs) {
 }
 
 /**
+ * Takes a path out of the map, so every client removes its instance, and forgets its files, so they map again if they come back.
+ * @param {string} robloxPath
+ */
+function unmap(robloxPath) {
+	const mapDetails = map.tree[robloxPath]
+	if (!mapDetails) return
+	if (typeof mapDetails.Path == 'string') delete mTimes[mapDetails.Path]
+	if (mapDetails.InitParent) delete mTimes[mapDetails.InitParent]
+	if (mapDetails.Meta) delete mTimes[mapDetails.Meta]
+	delete map.tree[robloxPath]
+	recordChange(robloxPath)
+	if (CONFIG.GenerateSourcemap) modified_sourcemap[robloxPath] = false
+}
+
+/**
+ * The tree without the scripts and models whose file is not there. A client that is offered a source the server cannot read ends
+ * its whole first sync on it, so a delete the watcher has not reported yet (or never will) must not reach a fresh map. The map
+ * itself is left alone: a file that is only between a delete and a rewrite is still mapped when it is back.
+ * @param {Object} tree
+ * @returns {Object}
+ */
+function withoutMissingFiles(tree) {
+	let offered = tree
+	for (const key in tree) {
+		const mapDetails = tree[key]
+		if ((mapDetails.Type == 'Lua' || mapDetails.Type == 'Model') && typeof mapDetails.Path == 'string' && !fs.existsSync(mapDetails.Path)) {
+			if (offered === tree) offered = { ...tree }
+			delete offered[key]
+			console.error(yellow('Left out of the map, its file is gone:'), cyan(mapDetails.Path))
+		}
+	}
+	return offered
+}
+
+/**
  * @param {string} localPath
  * @param {string} robloxPath
  * @param {Object} attributes
@@ -1145,7 +1180,15 @@ async function fetchSources() {
 										delete mTimes[localPath]
 										delete map.tree[key]
 										await mapDirectory(parentPathString, key)
+									} else {
+										// The directory went with its Init file (a deleted folder, a branch switch), so its instance goes too
+										unmap(key)
 									}
+								}
+
+								// Deleted directory: the instance its Init file made, and anything inside it that is still mapped
+								if (event == 'unlinkDir' && key in map.tree && (map.tree[key].InitParent == localPath || typeof map.tree[key].Path == 'string' && map.tree[key].Path.startsWith(localPath + '/'))) {
+									unmap(key)
 								}
 
 								// Meta
@@ -1275,7 +1318,7 @@ async function fetchSources() {
 				map.info.Revision = revision
 				map.info.Batch = MODE != 'build' // this server answers SourceBatch
 				if (MODE != 'build') addSourceHashes(map.tree)
-				const mapJsonString = JSON.stringify(map)
+				const mapJsonString = JSON.stringify(MODE != 'build' ? { info: map.info, tree: withoutMissingFiles(map.tree) } : map)
 				if (!req.headers.lanecursor) {
 					if ('playtest' in req.headers) legacyPlaytestRevision = revision
 					else legacyEditRevision = revision
