@@ -28,12 +28,10 @@ const path = require('path')
 const process = require('process')
 
 const chokidar = require('chokidar')
-const { parseCSV } = require('csv-load-sync')
 const extractZIP = require('extract-zip')
 const { http, https } = require('follow-redirects')
 const LUA = require('lua-json')
 const picomatch = require('picomatch')
-const XLSX = require('xlsx')
 
 const { red, yellow, green, cyan, fileError, jsonError } = require('./output.js')
 const { generateSourcemap } = require('./sourcemap/sourcemap.js')
@@ -57,6 +55,7 @@ let CONFIG;
 try {
 	CONFIG = {
 		Debug: false,
+		BindHost: '',
 		GenerateSourcemap: true,
 		GithubAccessToken: '',
 		AutoUpdate: false,
@@ -147,8 +146,65 @@ const mTimes = {}
 var securityKey = null
 var firstMapped = false
 var map = { info: {}, tree: {} }
-var modified = {}
-var modified_playtest = {}
+let legacyEditRevision = -1
+let legacyPlaytestRevision = -1
+// Modern clients each keep their own cursor. One window polling must never drain another window's edits.
+const sessionId = crypto.randomUUID()
+const pathRevisions = new Map()
+let revision = 0
+function recordChange(robloxPath) {
+	if (firstMapped) pathRevisions.set(robloxPath, ++revision)
+}
+function changesSince(since) {
+	const changes = since === -1 ? { ...map.tree } : {}
+	if (since !== revision) {
+		for (const [key, lastChange] of pathRevisions) {
+			if (lastChange > since) changes[key] = map.tree[key] ?? false
+		}
+	}
+	return changes
+}
+// Scripts carry a content hash in the map, so a client can skip the ones it already holds. Matches sourceHash in Plugin.luau:
+// the byte length, then two 32-bit mixes over little-endian words and the tail bytes, of the file with carriage returns removed
+// (the plugin strips them before it writes a script).
+function sourceHash(bytes) {
+	let h1 = 0x811C9DC5, h2 = 0x9E3779B1
+	const words = bytes.length >>> 2
+	for (let index = 0; index < words; index++) {
+		const word = bytes.readUInt32LE(index * 4)
+		h1 = Math.imul(h1 ^ word, 0x01000193) >>> 0
+		h2 = Math.imul(((h2 << 5) | (h2 >>> 27)) ^ word, 0x85EBCA6B) >>> 0
+	}
+	for (let index = words * 4; index < bytes.length; index++) {
+		const byte = bytes[index]
+		h1 = Math.imul(h1 ^ byte, 0x01000193) >>> 0
+		h2 = Math.imul(((h2 << 5) | (h2 >>> 27)) ^ byte, 0x85EBCA6B) >>> 0
+	}
+	return `${bytes.length}:${h1.toString(16).padStart(8, '0')}:${h2.toString(16).padStart(8, '0')}`
+}
+const sourceHashCache = new Map()
+function addSourceHashes(tree) {
+	for (const key in tree) {
+		const entry = tree[key]
+		if (!entry || typeof entry.Path !== 'string' || (entry.Type !== 'Lua' && entry.Type !== 'Model')) continue
+		try {
+			const stat = fs.statSync(entry.Path)
+			entry.Size = stat.size // lets a client fill its batch requests by size
+			const stamp = `${stat.mtimeMs}:${stat.size}`
+			let cached = sourceHashCache.get(entry.Path)
+			if (!cached || cached.stamp !== stamp) {
+				const raw = fs.readFileSync(entry.Path)
+				// A script is hashed as the plugin stores it (no carriage returns); a model as the file is.
+				const bytes = entry.Type === 'Lua' && raw.includes(13) ? Buffer.from(raw.filter(byte => byte !== 13)) : raw
+				cached = { stamp, hash: sourceHash(bytes) }
+				sourceHashCache.set(entry.Path, cached)
+			}
+			entry.Hash = cached.hash
+		} catch (err) {
+			delete entry.Hash
+		}
+	}
+}
 var modified_sourcemap = {}
 var projectJson;
 var globIgnorePathsPicoMatch;
@@ -266,9 +322,8 @@ function assignMap(robloxPath, mapDetails, mtimeMs) {
 		}
 	}
 	map.tree[robloxPath] = mapDetails
-	modified[robloxPath] = mapDetails
-	modified_playtest[robloxPath] = mapDetails
-	modified_sourcemap[robloxPath] = mapDetails
+	recordChange(robloxPath)
+	if (firstMapped && CONFIG.GenerateSourcemap) modified_sourcemap[robloxPath] = mapDetails
 	if (localPath) mTimes[localPath] = mtimeMs
 	if (mapDetails.Meta) mTimes[mapDetails.Meta] = fs.statSync(mapDetails.Meta).mtimeMs // Meta File stats are never retrieved before this, so they aren't in a function parameter
 	if (mapDetails['TerrainRegion']) {
@@ -278,6 +333,41 @@ function assignMap(robloxPath, mapDetails, mtimeMs) {
 	if (MODE != 'build' && !firstMapped && localPath) {
 		runJobs('start', localPath)
 	}
+}
+
+/**
+ * Takes a path out of the map, so every client removes its instance, and forgets its files, so they map again if they come back.
+ * @param {string} robloxPath
+ */
+function unmap(robloxPath) {
+	const mapDetails = map.tree[robloxPath]
+	if (!mapDetails) return
+	if (typeof mapDetails.Path == 'string') delete mTimes[mapDetails.Path]
+	if (mapDetails.InitParent) delete mTimes[mapDetails.InitParent]
+	if (mapDetails.Meta) delete mTimes[mapDetails.Meta]
+	delete map.tree[robloxPath]
+	recordChange(robloxPath)
+	if (CONFIG.GenerateSourcemap) modified_sourcemap[robloxPath] = false
+}
+
+/**
+ * The tree without the scripts and models whose file is not there. A client that is offered a source the server cannot read ends
+ * its whole first sync on it, so a delete the watcher has not reported yet (or never will) must not reach a fresh map. The map
+ * itself is left alone: a file that is only between a delete and a rewrite is still mapped when it is back.
+ * @param {Object} tree
+ * @returns {Object}
+ */
+function withoutMissingFiles(tree) {
+	let offered = tree
+	for (const key in tree) {
+		const mapDetails = tree[key]
+		if ((mapDetails.Type == 'Lua' || mapDetails.Type == 'Model') && typeof mapDetails.Path == 'string' && !fs.existsSync(mapDetails.Path)) {
+			if (offered === tree) offered = { ...tree }
+			delete offered[key]
+			console.error(yellow('Left out of the map, its file is gone:'), cyan(mapDetails.Path))
+		}
+	}
+	return offered
 }
 
 /**
@@ -777,6 +867,9 @@ async function changedJson() {
 
 	map = { info: {}, tree: {} }
 	map.info.Version = VERSION
+	map.info.SessionId = sessionId
+	map.info.ExperienceId = projectJson.experienceId
+	map.info.PlaceId = projectJson.placeId
 	map.info.Debug = DEBUG
 	if ('collisionGroups' in projectJson) {
 		const collisionGroupsPath = path.relative(process.cwd(), projectJson.collisionGroups).replace(/\\/g, '/')
@@ -1077,9 +1170,8 @@ async function fetchSources() {
 									delete mTimes[localPath]
 									delete mTimes[map.tree[key].Path]
 									delete map.tree[key]
-									modified[key] = false
-									modified_playtest[key] = false
-									modified_sourcemap[key] = false
+								recordChange(key)
+								if (CONFIG.GenerateSourcemap) modified_sourcemap[key] = false
 								}
 
 								// Init
@@ -1088,7 +1180,15 @@ async function fetchSources() {
 										delete mTimes[localPath]
 										delete map.tree[key]
 										await mapDirectory(parentPathString, key)
+									} else {
+										// The directory went with its Init file (a deleted folder, a branch switch), so its instance goes too
+										unmap(key)
 									}
+								}
+
+								// Deleted directory: the instance its Init file made, and anything inside it that is still mapped
+								if (event == 'unlinkDir' && key in map.tree && (map.tree[key].InitParent == localPath || typeof map.tree[key].Path == 'string' && map.tree[key].Path.startsWith(localPath + '/'))) {
+									unmap(key)
 								}
 
 								// Meta
@@ -1186,6 +1286,12 @@ async function fetchSources() {
 	// Start server
 
 	const server = http.createServer(function(req, res) {
+		res.setHeader('Cache-Control', 'no-store')
+		if (req.headers.type === 'ProjectInfo' && MODE !== 'build') {
+			res.writeHead(200, { 'Content-Type': 'application/json' })
+			res.end(JSON.stringify({ ExperienceId: projectJson.experienceId, PlaceId: projectJson.placeId, SessionId: sessionId }))
+			return
+		}
 		if (MODE != 'build') {
 			if (securityKey == null) {
 				if (!('key' in req.headers)) {
@@ -1209,24 +1315,40 @@ async function fetchSources() {
 
 		switch (req.headers.type) {
 			case 'Map':
-				const mapJsonString = JSON.stringify(map)
-				if ('playtest' in req.headers) {
-					modified_playtest = {}
-				} else {
-					modified = {}
+				map.info.Revision = revision
+				map.info.Batch = MODE != 'build' // this server answers SourceBatch
+				if (MODE != 'build') addSourceHashes(map.tree)
+				const mapJsonString = JSON.stringify(MODE != 'build' ? { info: map.info, tree: withoutMissingFiles(map.tree) } : map)
+				if (!req.headers.lanecursor) {
+					if ('playtest' in req.headers) legacyPlaytestRevision = revision
+					else legacyEditRevision = revision
 				}
 				res.writeHead(200)
 				res.end(mapJsonString)
 				break
 
+			case 'ModifiedSince': {
+				const since = Number(req.headers.revision)
+				if (req.headers.session !== sessionId || !Number.isSafeInteger(since) || since < 0 || since > revision) {
+					res.writeHead(409)
+					res.end('A fresh map is required')
+					break
+				}
+				const changes = changesSince(since)
+				addSourceHashes(changes)
+				res.writeHead(200)
+				res.end(JSON.stringify({ Revision: revision, Changes: changes }))
+				break
+			}
+
 			case 'Modified':
 				let modifiedJsonString;
 				if ('playtest' in req.headers) {
-					modifiedJsonString = JSON.stringify(modified_playtest)
-					modified_playtest = {}
+					modifiedJsonString = JSON.stringify(changesSince(legacyPlaytestRevision))
+					legacyPlaytestRevision = revision
 				} else {
-					modifiedJsonString = JSON.stringify(modified)
-					modified = {}
+					modifiedJsonString = JSON.stringify(changesSince(legacyEditRevision))
+					legacyEditRevision = revision
 				}
 				res.writeHead(200)
 				res.end(modifiedJsonString)
@@ -1234,6 +1356,17 @@ async function fetchSources() {
 
 			case 'Source':
 				try {
+					// Models and terrain pass through unchanged. Stream them with backpressure, even when several editors sync together.
+					if (req.headers.datatype === 'Model' || req.headers.datatype === 'Instance') {
+						const input = fs.createReadStream(req.headers.path)
+						res.on('close', () => input.destroy())
+						input.on('error', err => {
+							if (res.headersSent) res.destroy(err)
+							else { res.writeHead(500); res.end(err.toString()) }
+						})
+						input.pipe(res)
+						break
+					}
 					let read = fs.readFileSync(req.headers.path)
 
 					// Parse JSON
@@ -1260,6 +1393,7 @@ async function fetchSources() {
 							if (!fs.existsSync(excelFilePath)) {
 								console.error(fileError(excelFilePath), yellow('Excel file does not exist'))
 							} else {
+								const XLSX = require('xlsx')
 								const excelFile = XLSX.readFile(excelFilePath)
 
 								// Convert Excel 'Defined Name' to 'Ref'
@@ -1341,7 +1475,7 @@ async function fetchSources() {
 					// Convert Localization CSV to JSON
 					} else if (req.headers.datatype == 'Localization') {
 						let entries = []
-						const csv = parseCSV(read.toString('utf8'))
+						const csv = require('csv-load-sync').parseCSV(read.toString('utf8'))
 						for (let index = 0; index < csv.length; index++) {
 							const entry = csv[index]
 							const values = {}
@@ -1369,6 +1503,37 @@ async function fetchSources() {
 					res.end(err.toString())
 				}
 				break
+
+			case 'SourceBatch': {
+				// Many raw files in one response, so a client spends one request instead of one per file. Per file, in the order asked:
+				// a 4-byte little-endian length and the bytes. 0xFFFFFFFF marks a file that is outside the project or could not be read.
+				const received = []
+				req.on('data', chunk => received.push(chunk))
+				req.on('end', () => {
+					try {
+						const paths = JSON.parse(Buffer.concat(received).toString('utf8'))
+						if (!Array.isArray(paths) || paths.length > 256) throw new Error('Expected a list of at most 256 paths')
+						const projectDir = process.cwd()
+						res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+						for (const filePath of paths) {
+							let bytes = null
+							try {
+								if (typeof filePath == 'string' && path.resolve(filePath).substring(0, projectDir.length) == projectDir) bytes = fs.readFileSync(filePath)
+							} catch (err) {}
+							const length = Buffer.alloc(4)
+							length.writeUInt32LE(bytes ? bytes.length : 0xFFFFFFFF)
+							res.write(length)
+							if (bytes) res.write(bytes)
+						}
+						res.end()
+					} catch (err) {
+						console.error(red('Server error:'), err)
+						if (!res.headersSent) res.writeHead(400)
+						res.end(err.toString())
+					}
+				})
+				break
+			}
 
 			case 'ReverseSync':
 				const workingDir = process.cwd()
@@ -1428,7 +1593,7 @@ async function fetchSources() {
 			build(server.address().port)
 		})
 	} else {
-		server.listen(projectJson.port, function() {
+		server.listen(projectJson.port, CONFIG.BindHost || undefined, function() {
 			console.log(`Serving ${green(projectJson.name || path.parse(process.cwd()).name)} on port ${yellow(projectJson.port)}`)
 		})
 	}

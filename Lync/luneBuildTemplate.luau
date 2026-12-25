@@ -105,6 +105,8 @@ local task = {
 	wait = function() end;
 }
 
+local spawnSourceTask = task.spawn
+
 local function terminate(errorMessage: string)
 	error("[Lync] - " .. errorMessage, 0)
 end
