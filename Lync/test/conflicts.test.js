@@ -757,7 +757,7 @@ test('a name with an accent as other programs of a Mac write it', async () => {
 test('two names that only differ in case', async (t) => {
 	const long = 'something that makes the files less alike '.repeat(5)
 	const me = fork({ 'bank.rbxm': model('base') }, { 'bank.rbxm': null }, { 'bank.rbxm': model('theirs') })
-	if (me.git('config', 'core.ignorecase') != 'true') return t.skip('needs a disk that ignores the case of names')
+	if (me.git('config', '--get', '--default', 'false', 'core.ignorecase') != 'true') return t.skip('needs a disk that ignores the case of names')
 	me.git('checkout', '-q', '-f', 'HEAD~1')
 	me.git('branch', '-f', 'main')
 	me.git('checkout', '-q', 'main')

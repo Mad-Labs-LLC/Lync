@@ -32,6 +32,10 @@ jobs:
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
 
+    # The tests build projects in other folders, where Rokit takes the tools from this file
+    - name: Make Lune available everywhere
+      run: cp rokit.toml ~/.rokit/rokit.toml
+
     - name: Check that Plugin.rbxm is up to date
       run: lune run Compile_Plugin.lua check
 
