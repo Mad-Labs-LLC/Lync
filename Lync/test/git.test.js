@@ -268,6 +268,7 @@ scenario('a remote over the network', async (t) => {
 		assert.equal((await git.wait({ Behind: 1 })).HasNews, true)
 		end()
 		git = follow(me.folder) // Nobody has asked this one
+		await sleep(1000) // The one before can still be in the middle of something
 		const { length } = server.requests
 		await sleep(1500)
 		assert.equal(server.requests.length, length)

@@ -23,7 +23,10 @@ const node = process.execPath
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'lync-test-'))
 fs.writeFileSync(path.join(home, 'lync-config.json'), '{}')
 Object.defineProperty(process, 'execPath', { value: path.join(home, 'lync') })
-process.on('exit', () => fs.rmSync(home, { force: true, recursive: true }))
+process.on('exit', () => {
+	process.chdir(os.tmpdir()) // Windows does not remove the folder that a program is in
+	fs.rmSync(home, { force: true, recursive: true })
+})
 
 const { build } = require('../build.js')
 const { CONFIG } = require('../config.js')

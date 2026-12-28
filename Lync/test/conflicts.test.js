@@ -1462,7 +1462,7 @@ test('over HTTP, with the map of the project', async (t) => {
 		assert.equal(await batch('src/Module.luau'), 0xFFFFFFFF)
 		await live.refresh()
 		const files = [ 'default.project.json', 'src/Data.toml', 'src/Module.luau', 'src/Notes.txt' ]
-		assert.deepEqual(files.map(file => errors.filter(error => error.includes(file) && error.includes('merge conflict')).length), [ 1, 1, 1, 1 ])
+		assert.deepEqual(files.map(file => errors.filter(error => error.replaceAll('\\', '/').includes(file) && error.includes('merge conflict')).length), [ 1, 1, 1, 1 ])
 		for (const Force of [ '0', '1' ]) {
 			const answer = await ask('ReverseSync', { Path: 'src/Module.luau', BaseHash: entry('Module').Hash, Force }, 'return "Studio"\n')
 			assert.equal(answer.status, 500)
