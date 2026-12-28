@@ -1,14 +1,15 @@
 @echo off
-cd %~dp0
-lune run Compile_Plugin.lua
+rem Makes the programs for all systems in the Lync folder. Needs Node and Lune.
+rem The one for Macs with Apple chips does not start when it was made here, because only a Mac can sign it.
+cd /d "%~dp0"
+
+lune run Compile_Plugin.lua || (pause & exit /b 1)
+
 cd Lync
-del lync-win-x64.exe
-del lync-macos-x64
-del lync-macos-arm64
-del lync-linux-x64
-del lync-linux-arm64
-del "%UserProfile%\Documents\Project Documents\Git\lync.exe"
-del "%UserProfile%\Documents\Project Documents\Git\lync.exe.temp"
-call npm ci
-call pkg package.json --no-bytecode --public-packages "*" --public
-copy lync-win-x64.exe "%UserProfile%\Documents\Project Documents\Git\lync.exe"
+
+call npm ci || (pause & exit /b 1)
+
+call npx --yes pkg@5.8.1 package.json --no-bytecode --public-packages "*" --public || (pause & exit /b 1)
+
+echo Build complete
+pause

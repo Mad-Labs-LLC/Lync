@@ -1,5 +1,4 @@
 {
-    "name": "Money",
 	"className": "Model",
 	"properties": {
 		"Scale": 2

@@ -1,7 +1,15 @@
 const LZ4 = require("lz4js")
 const ZSTD = require('fzstd')
 
+const { childOf } = require('./child.js')
+
 const UTF8 = new TextDecoder('utf-8')
+const ZSTD_MAGIC = Buffer.from([ 0x28, 0xb5, 0x2f, 0xfd ])
+
+// It has both kinds of line ends in it, so that it does not survive a program that takes the file for text
+const SIGNATURE = '<roblox!\x89\xff\r\n\x1a\n'
+
+const DAMAGED = 'The file is damaged'
 
 /** @type {Buffer} */
 let buf;
@@ -9,10 +17,12 @@ let buf;
 let start;
 
 /**
+ * In a damaged file a length can be any number. Without the check, the loops below would run for billions of instances.
  * @param {number} bytes
- * @returns {Buffer | Uint8Array}
+ * @returns {Buffer}
  */
 function readBytes(bytes) {
+	if (start + bytes > buf.length) throw new Error(DAMAGED)
 	const read = buf.subarray(start, start + bytes)
 	start += bytes
 	return read
@@ -23,18 +33,14 @@ function readBytes(bytes) {
  * @returns {string}
  */
 function readUTF8(bytes) {
-	const read = buf.subarray(start, start + bytes)
-	start += bytes
-	return UTF8.decode(read)
+	return UTF8.decode(readBytes(bytes))
 }
 
 /**
  * @returns {number}
  */
 function readUInt32LE() {
-	const read = buf.readUInt32LE(start)
-	start += 4
-	return read
+	return readBytes(4).readUInt32LE()
 }
 
 /**
@@ -55,6 +61,22 @@ function readReferentArray(length) {
 }
 
 /**
+ * @param {Buffer} compressed
+ * @param {number} length Of the result
+ * @returns {Buffer}
+ */
+function decompress(compressed, length) {
+	if (compressed.subarray(0, 4).equals(ZSTD_MAGIC)) {
+		const contents = Buffer.from(ZSTD.decompress(compressed))
+		if (contents.length == length) return contents
+	} else if (length <= compressed.length * 255) { // LZ4 makes nothing smaller than that
+		const contents = Buffer.alloc(length)
+		if (LZ4.decompressBlock(compressed, contents, 0, compressed.length, 0) == length) return contents
+	}
+	throw new Error(DAMAGED)
+}
+
+/**
  * @param {any} target
  * @param {Map<number, any>} instances
  * @param {any} rbxm
@@ -63,32 +85,8 @@ function recurse(target, instances, rbxm) {
 	target.className = rbxm.className
 
 	for (const childReferent of rbxm.children) {
-		let nextTarget = target
-		const rbxmChild = instances.get(childReferent)
-		const name = rbxmChild.name
-		const className = rbxmChild.className
-
-		// Map under existing child
-		let hasChild = false
-		for (const child of nextTarget.children) {
-			if (child.name == name) {
-				nextTarget = child
-				hasChild = true
-				break
-			}
-		}
-
-		// Add new child
-		if (!hasChild) {
-			nextTarget = nextTarget.children[nextTarget.children.push({
-				'name': name,
-				'className': className,
-				'filePaths': [],
-				'children': []
-			}) - 1]
-		}
-
-		recurse(nextTarget, instances, rbxmChild)
+		const child = instances.get(childReferent)
+		recurse(childOf(target, child.name), instances, child)
 	}
 }
 
@@ -97,6 +95,8 @@ function recurse(target, instances, rbxm) {
  * @param {Buffer} fileRead
  */
 module.exports.fill = function(target, fileRead) {
+	if (fileRead.toString('latin1', 0, SIGNATURE.length) != SIGNATURE) throw new Error('This is not a binary Roblox model, or a program such as git has treated it as text')
+
 	/** Referent -> instance */
 	const instances = new Map()
 	/** Class ID -> instances in INST-chunk order, which is the order PROP chunks list their values in */
@@ -106,24 +106,14 @@ module.exports.fill = function(target, fileRead) {
 	start = 0
 
 	start += 32 // header
-	while (start < fileRead.length) {
-		const chunkName = readUTF8(4)
+	let chunkName;
+	while (chunkName != 'END\0') {
+		chunkName = readUTF8(4)
 		const compressedLength = readUInt32LE()
 		const uncompressedLength = readUInt32LE()
 		start += 4 // reserved
 
-		let chunkData;
-		if (compressedLength == 0) {
-			chunkData = readBytes(uncompressedLength)
-		} else {
-			const magicNumber = buf.subarray(start, start + 4)
-			if (magicNumber.equals(Buffer.from([ 0x28, 0xb5, 0x2f, 0xfd ]))) {
-				chunkData = Buffer.from(ZSTD.decompress(readBytes(compressedLength)))
-			} else {
-				chunkData = Buffer.alloc(uncompressedLength)
-				LZ4.decompressBlock(readBytes(compressedLength), chunkData, 0, compressedLength, 0)
-			}
-		}
+		const chunkData = compressedLength == 0 ? readBytes(uncompressedLength) : decompress(readBytes(compressedLength), uncompressedLength)
 
 		const prevStart = start
 		buf = chunkData
@@ -142,7 +132,7 @@ module.exports.fill = function(target, fileRead) {
 					classId: classId,
 					className: className,
 					name: '',
-					parent: -1,
+					parent: undefined,
 					children: []
 				}
 				instances.set(referent, instance)
@@ -166,9 +156,12 @@ module.exports.fill = function(target, fileRead) {
 			const childReferents = readReferentArray(instanceCount)
 			const parentReferents = readReferentArray(instanceCount)
 			for (let index = 0; index < instanceCount; index++) {
-				instances.get(childReferents[index]).parent = parentReferents[index]
-				if (parentReferents[index] >= 0)
-					instances.get(parentReferents[index]).children.push(childReferents[index])
+				const child = instances.get(childReferents[index])
+				const parent = instances.get(parentReferents[index])
+				// With a second parent, an instance could be inside of itself, and recurse would never end
+				if (!child || child.parent != undefined || !parent && parentReferents[index] != -1) throw new Error(DAMAGED)
+				child.parent = parentReferents[index]
+				parent?.children.push(childReferents[index])
 			}
 		}
 

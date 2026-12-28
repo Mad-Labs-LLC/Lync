@@ -1,17 +1,16 @@
-const { red, yellow, green, cyan, fileError, jsonError } = require('../output.js')
+const { yellow, green, fileError } = require('../output.js')
 
 /**
  * @param {Object} json
  * @param {string} localPath
- * @returns {Object | undefined}
+ * @returns {Object | undefined} `json`, or undefined after printing why it cannot be used
  */
 module.exports.validate = function(json, localPath) {
 	let failed = false
 
 	for (const key in json) {
 		if (key == 'ignoreUnknownInstances') {
-			console.error(fileError(localPath), 'Unsupported key', green('ignoreUnknownInstances') + '; must replace with', green('clearOnSync'))
-			failed = true
+			console.error(fileError(localPath), green('ignoreUnknownInstances'), yellow('has no effect. Lync leaves alone what is not in the project, unless'), green('clearOnSync'), yellow('is true'))
 
 		} else if (key == 'className') {
 			if (typeof json[key] != 'string') {

@@ -1,4 +1,6 @@
 #!/usr/bin/env zsh
+# Makes the programs for all systems in the Lync folder. Needs Node and Lune.
+set -euo pipefail
 
 cd -- "$(cd -- "$(dirname "$0")" && pwd -P)"
 
@@ -6,14 +8,8 @@ lune run Compile_Plugin.lua
 
 cd Lync
 
-rm -f lync-win-x64.exe \
-      lync-macos-x64 \
-      lync-macos-arm64 \
-      lync-linux-x64 \
-      lync-linux-arm64
-
 npm ci
 
-pkg package.json --no-bytecode --public-packages "*" --public --targets node18-win-x64,node18-macos-arm64,node18-macos-x64,node18-linux-arm64,node18-linux-x64
+npx --yes pkg@5.8.1 package.json --no-bytecode --public-packages "*" --public
 
 echo "Build complete"

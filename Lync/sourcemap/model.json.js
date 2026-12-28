@@ -1,3 +1,5 @@
+const { childOf } = require('./child.js')
+
 /**
  * @param {Object} target
  * @param {Object} json
@@ -5,34 +7,7 @@
 function recurse(target, json) {
 	target.className = json.className || 'Folder'
 
-	if (json.children) {
-		for (const key in json.children) {
-			let nextTarget = target
-			const jsonChild = json.children[key]
-
-			// Map under existing child
-			let hasChild = false
-			for (const child of nextTarget.children) {
-				if (child.name == jsonChild.name) {
-					nextTarget = child
-					hasChild = true
-					break
-				}
-			}
-
-			// Add new child
-			if (!hasChild) {
-				nextTarget = nextTarget.children[nextTarget.children.push({
-					'name': jsonChild.name || jsonChild.className,
-					'className': '',
-					'filePaths': [],
-					'children': []
-				}) - 1]
-			}
-
-			recurse(nextTarget, jsonChild)
-		}
-	}
+	for (const jsonChild of json.children || []) recurse(childOf(target, jsonChild.name || jsonChild.className || 'Folder'), jsonChild)
 }
 
 /**

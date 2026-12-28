@@ -1,12 +1,21 @@
 name: Upload Zip Files to Release
 
+# Started by hand, it does everything but the upload. That shows whether the next release would work.
 on:
   release:
     types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.release.tag_name || 'test' }}
 
 jobs:
   release-zip:
-    runs-on: ubuntu-latest
+    # Macs with Apple chips refuse to run a program without a signature, and pkg can only sign it on a Mac
+    runs-on: macos-latest
     steps:
 
     - name: Download repository
@@ -17,87 +26,73 @@ jobs:
       with:
         node-version: 20
 
-    - name: Install dependencies and pkg
+    - name: Install Rokit and Lune
+      uses: CompeyDev/setup-rokit@v0.2.1
+      with:
+        token: ${{ secrets.GITHUB_TOKEN }}
+
+    - name: Check that Plugin.rbxm is up to date
+      run: lune run Compile_Plugin.lua check
+
+    # Lync compares this number with the tag of the latest release to find out whether there is an update
+    - name: Write the version into package.json
       run: |
-        cd Lync
-        npm ci
-        npm install -g pkg
+        if [[ "$TAG" =~ ^v?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?) ]]; then
+          cd Lync
+          npm version "${BASH_REMATCH[1]}" --no-git-tag-version --allow-same-version
+        fi
 
     - name: Compile Lync
+      run: ./Compile_Lync_Mac.sh
+
+    - name: Run the automated tests
       run: |
         cd Lync
-        pkg package.json --no-bytecode --public-packages "*" --public
+        node --test
 
+    # The auto-updater looks for exactly these names
     - name: Zip Lync
       run: |
         cd Lync
         mv lync-win-x64.exe lync.exe
-        zip lync-windows-x64.zip lync.exe LICENSE.md
-        mv lync-macos-x64 lync
-        chmod +x lync
-        zip lync-macos-x64.zip lync LICENSE.md
-        mv lync-macos-arm64 lync
-        chmod +x lync
-        zip lync-macos-arm64.zip lync LICENSE.md
-        mv lync-linux-x64 lync
-        chmod +x lync
-        zip lync-linux-x64.zip lync LICENSE.md
-        mv lync-linux-arm64 lync
-        chmod +x lync
-        zip lync-linux-arm64.zip lync LICENSE.md
+        zip "lync-$TAG-windows-x64.zip" lync.exe LICENSE.md
+        for system in macos-x64 macos-arm64 linux-x64 linux-arm64; do
+          mv "lync-$system" lync
+          zip "lync-$TAG-$system.zip" lync LICENSE.md
+        done
 
-    - name: Get release
-      id: get_release
-      uses: bruceadams/get-release@main
-      env:
-        GITHUB_TOKEN: ${{ github.token }}
+    # The next steps try the program that people with a Mac like this one will download
+    - name: Unpack the program for this Mac
+      run: |
+        unzip "Lync/lync-$TAG-macos-arm64.zip" -d "$RUNNER_TEMP/lync"
+        echo "$RUNNER_TEMP/lync" >> "$GITHUB_PATH"
 
-    - name: Upload windows-x64
-      uses: actions/upload-release-asset@main
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.get_release.outputs.upload_url }}
-        asset_path: Lync/lync-windows-x64.zip
-        asset_name: lync-${{ steps.get_release.outputs.tag_name }}-windows-x64.zip
-        asset_content_type: application/zip
+    - name: Check its signature
+      run: codesign --verify --strict --verbose "$RUNNER_TEMP/lync/lync"
 
-    - name: Upload macos-x64
-      uses: actions/upload-release-asset@main
+    - name: Start it
+      run: |
+        lync help
+        lync --version
+        lync --version | grep --quiet --fixed-strings "($(node --print 'require("./Lync/package.json").version'))"
+
+    # With this variable, a program made by pkg is nothing but the Node inside it
+    - name: Run the automated tests with the older Node inside it
+      run: |
+        for test in "$PWD"/Lync/test/*.test.js; do
+          PKG_EXECPATH=PKG_INVOKE_NODEJS lync "$test"
+        done
+
+    # The Sample downloads packages, and GitHub soon refuses requests without a token
+    - name: Build the Sample with it
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.get_release.outputs.upload_url }}
-        asset_path: Lync/lync-macos-x64.zip
-        asset_name: lync-${{ steps.get_release.outputs.tag_name }}-macos-x64.zip
-        asset_content_type: application/zip
+      run: |
+        echo "{ \"GithubAccessToken\": \"$GITHUB_TOKEN\" }" > "$RUNNER_TEMP/lync/lync-config.json"
+        lync build Sample
 
-    - name: Upload macos-arm64
-      uses: actions/upload-release-asset@main
+    - name: Upload the zip files
+      if: github.event_name == 'release'
       env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.get_release.outputs.upload_url }}
-        asset_path: Lync/lync-macos-arm64.zip
-        asset_name: lync-${{ steps.get_release.outputs.tag_name }}-macos-arm64.zip
-        asset_content_type: application/zip
-
-    - name: Upload linux-x64
-      uses: actions/upload-release-asset@main
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.get_release.outputs.upload_url }}
-        asset_path: Lync/lync-linux-x64.zip
-        asset_name: lync-${{ steps.get_release.outputs.tag_name }}-linux-x64.zip
-        asset_content_type: application/zip
-
-    - name: Upload linux-arm64
-      uses: actions/upload-release-asset@main
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.get_release.outputs.upload_url }}
-        asset_path: Lync/lync-linux-arm64.zip
-        asset_name: lync-${{ steps.get_release.outputs.tag_name }}-linux-arm64.zip
-        asset_content_type: application/zip
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: gh release upload "$TAG" Lync/lync-*.zip --repo "$GITHUB_REPOSITORY" --clobber

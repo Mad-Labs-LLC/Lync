@@ -1,7 +1,5 @@
-const TOML = require('toml')
-const YAML = require('yaml')
-
-const { red, yellow, green, cyan, fileError, jsonError } = require('../output.js')
+const { yellow, fileError } = require('../output.js')
+const { parseJson, parseToml, parseYaml } = require('../convert/parse.js')
 
 const meta = require('./meta.js')
 const project = require('./project.js')
@@ -10,16 +8,22 @@ const excel = require('./excel.js')
 
 /**
  * @param {string?} type
- * @param {string} localPath
+ * @param {string} localPath Its ending says whether it is JSON, YAML or TOML
  * @param {string} fileRead
- * @returns {Object | undefined}
+ * @returns {any | undefined} Undefined after printing what is wrong
  */
-module.exports.validateJson = function(type, localPath, fileRead) {
+module.exports.validate = function(type, localPath, fileRead) {
+	const parse = /\.yaml$/i.test(localPath) ? parseYaml : /\.toml$/i.test(localPath) ? parseToml : parseJson
 	let json;
 	try {
-		json = JSON.parse(fileRead)
+		json = parse(fileRead)
 	} catch (err) {
-		console.error(fileError(localPath), yellow('Malformed JSON:'), yellow(err))
+		console.error(fileError(localPath), yellow(err.message))
+		return
+	}
+	if (type && (typeof json != 'object' || json === null || Array.isArray(json))) {
+		console.error(fileError(localPath), yellow('Must be an object'))
+		return
 	}
 	switch (type) {
 		case 'Meta':
@@ -31,48 +35,6 @@ module.exports.validateJson = function(type, localPath, fileRead) {
 			return model.validate(json, localPath)
 		case 'Excel':
 			return excel.validate(json, localPath)
-		default:
-			return json
-	}
-}
-
-/**
- * @param {string?} type
- * @param {string} localPath
- * @param {string} fileRead
- * @returns {Object | undefined}
- */
-module.exports.validateYaml = function(type, localPath, fileRead) {
-	let json;
-	try {
-		json = YAML.parse(fileRead)
-	} catch (err) {
-		console.error(fileError(localPath), yellow('Malformed YAML:'), yellow(err))
-	}
-	switch (type) {
-		case 'Meta':
-			return meta.validate(json, localPath)
-		default:
-			return json
-	}
-}
-
-/**
- * @param {string?} type
- * @param {string} localPath
- * @param {string} fileRead
- * @returns {Object | undefined}
- */
-module.exports.validateToml = function(type, localPath, fileRead) {
-	let json;
-	try {
-		json = TOML.parse(fileRead)
-	} catch (err) {
-		console.error(fileError(localPath), yellow('Malformed TOML:'), yellow(err))
-	}
-	switch (type) {
-		case 'Meta':
-			return meta.validate(json, localPath)
 		default:
 			return json
 	}

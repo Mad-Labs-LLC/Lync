@@ -1,19 +1,17 @@
 {
 	"name": "lync",
+	"version": "0.32.0",
 	"bin": "./index.js",
 	"dependencies": {
-		"chokidar": "^3.5.3",
-		"csv-load-sync": "^2.3.1",
-		"extract-zip": "^2.0.1",
 		"follow-redirects": "^1.15.2",
 		"fzstd": "^0.1.0",
-		"lua-json": "^1.0.1",
 		"lz4js": "^0.2.0",
 		"picomatch": "^2.3.1",
-		"toml": "^3.0.0",
+		"smol-toml": "^1.9.1",
 		"xlsx": "https://cdn.sheetjs.com/xlsx-0.20.0/xlsx-0.20.0.tgz",
 		"xml-js": "^1.6.11",
-		"yaml": "^2.3.1"
+		"yaml": "^2.3.1",
+		"yauzl": "^2.10.0"
 	},
 	"pkg": {
 		"scripts": "./index.js",
@@ -23,10 +21,10 @@
 			"./RobloxPluginSource/Plugin.luau"
 		],
 		"targets": [
-			"node18-win",
-			"node18-macos",
+			"node18-win-x64",
+			"node18-macos-x64",
 			"node18-macos-arm64",
-			"node18-linux",
+			"node18-linux-x64",
 			"node18-linux-arm64"
 		]
 	}

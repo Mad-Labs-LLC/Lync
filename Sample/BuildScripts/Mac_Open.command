@@ -1,5 +1,3 @@
 #!/usr/bin/env bash
 
-cd ${0%/*}
-cd ../
-lync open
+cd "$(dirname "$0")/.." && lync open

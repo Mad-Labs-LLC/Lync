@@ -1,5 +1,3 @@
 #!/usr/bin/env bash
 
-cd ${0%/*}
-cd ../
-lync help
+cd "$(dirname "$0")/.." && lync help

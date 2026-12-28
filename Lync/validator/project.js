@@ -1,307 +1,204 @@
 const path = require('path')
 
-const { red, yellow, green, cyan, fileError, jsonError } = require('../output.js')
+const { yellow, green, fileError, jsonError } = require('../output.js')
+
+const PROJECT_KEYS = [ '$schema', 'name', 'build', 'port', 'experienceId', 'placeId', 'collisionGroups', 'globIgnorePaths', 'sourcemapEnabled', 'sources', 'jobs', 'tree' ]
+const SOURCE_KEYS = [ 'name', 'url', 'type', 'headers', 'postData', 'path' ]
+const JOB_KEYS = [ 'globPath', 'on', 'commandName' ]
+const JOB_EVENTS = [ 'start', 'add', 'addDir', 'change', 'unlink', 'unlinkDir' ]
+const INSTANCE_KEYS = [ '$className', '$path', '$properties', '$attributes', '$tags', '$clearOnSync', '$terrainRegion', '$terrainMaterialColors' ]
+const PACKAGE_TYPES = [ 'repo', 'zip', 'lua', 'luau', 'rbxm', 'rbxmx' ]
+const BUILD_EXTENSIONS = [ '.rbxl', '.rbxlx', '.rbxm', '.rbxmx' ]
+
+// The services that hold instances or settings of a place. Roblox has many more, but any other name is most likely misspelled.
+const SERVICES = [
+	'Workspace', 'Players', 'Lighting', 'MaterialService', 'ReplicatedFirst', 'ReplicatedStorage', 'ServerScriptService', 'ServerStorage', 'StarterGui', 'StarterPack', 'StarterPlayer',
+	'Teams', 'SoundService', 'Chat', 'TextChatService', 'VoiceChatService', 'LocalizationService', 'TestService', 'HttpService', 'ProximityPromptService'
+]
+
+const isString = value => typeof value == 'string'
+const isNumber = value => typeof value == 'number'
+const isBoolean = value => typeof value == 'boolean'
+const isObject = value => typeof value == 'object' && value != null && !Array.isArray(value)
+const isPort = value => Number.isInteger(value) && value >= 0 && value <= 65535
+const isRegion = value => Array.isArray(value) && isString(value[0])
 
 /**
- * @param {Object} json
- * @param {Object} root
- * @param {string} localPath
- * @returns {boolean}
- */
-function scan(json, root, localPath) {
-	let failed = false
-
-	for (const key in json) {
-		if (key == '$className' && typeof json[key] != 'string') {
-			console.error(jsonError(localPath, root, json, '$className'), yellow('Must be a string'))
-			failed = true
-		
-		} else if (key == '$path') {
-			if (typeof(json[key]) == 'object') {
-				if ('optional' in json[key] && 'package' in json[key]) {
-					console.error(jsonError(localPath, root, json, '$path'), yellow('Cannot have both keys'), green('$path\\optional'), yellow('and'), green('$path\\package'))
-					failed = true
-				} else if ('optional' in json[key]) {
-					if (typeof json[key].optional != 'string') {
-						console.error(jsonError(localPath, root, json, '$path\\optional'), yellow('Must be a string'))
-						failed = true
-					}
-				} else if ('package' in json[key]) {
-					if (typeof json[key].package != 'string') {
-						console.error(jsonError(localPath, root, json, '$path\\package'), yellow('Must be a string'))
-						failed = true
-					}
-					if (json[key].type != 'repo' && json[key].type != 'zip' && json[key].type != 'lua' && json[key].type != 'luau' && json[key].type != 'rbxm' && json[key].type != 'rbxmx') {
-						console.error(jsonError(localPath, root, json, '$path\\type'), yellow('Must be repo, zip, lua, luau, rbxm, or rbxmx'))
-						failed = true
-					}
-				} else {
-					console.error(jsonError(localPath, root, json, '$path'), yellow('Missing key'), green('$path\\optional'), yellow('or'), green('$path\\package'))
-					failed = true
-				}
-			} else if (typeof(json[key]) != 'string') {
-				console.error(jsonError(localPath, root, json, '$path'), yellow('Must be a string or an object'))
-				failed = true
-			}
-
-		} else if (key == '$properties') {
-			if (!(typeof json[key] == 'object' && !Array.isArray(json[key]))) {
-				console.error(jsonError(localPath, root, json, '$properties'), yellow('Must be an object'))
-				failed = true
-			} else {
-				for (const property in json[key]) {
-					if (typeof json[key][property] == 'object' && Array.isArray(json[key][property]) && json[key][property].length > 1) {
-						console.error(jsonError(localPath, root, json, '$properties\\' + property), yellow('Array with size > 1; check property syntax'))
-						failed = true
-					}
-				}
-			}
-
-		} else if (key == '$attributes' && !(typeof json[key] == 'object' && !Array.isArray(json[key]))) {
-			console.error(jsonError(localPath, root, json, '$attributes'), yellow('Must be an object'))
-			failed = true
-
-		} else if (key == '$tags' && !(typeof json[key] == 'object' && Array.isArray(json[key]))) {
-			console.error(jsonError(localPath, root, json, '$tags'), yellow('Must be an array'))
-			failed = true
-
-		} else if (key == '$clearOnSync' && (typeof json[key] != 'boolean')) {
-			console.error(jsonError(localPath, root, json, '$clearOnSync'), yellow('Must be a boolean'))
-			failed = true
-
-		} else if (key == '$ignoreUnknownInstances') {
-			console.error(jsonError(localPath, root, json, '$ignoreUnknownInstances'), 'Unsupported key; must replace with', green('$clearOnSync'))
-			failed = true
-
-		} else if (typeof json[key] == 'object') {
-			const scanFailed = scan(json[key], root, localPath)
-			failed = failed || scanFailed
-		}
-	}
-
-	return failed
-}
-
-/**
- * @param {string?} type
+ * @param {string} type 'MainProject' or 'SubProject'
  * @param {Object} json
  * @param {string} localPath
- * @returns {Object | undefined}
+ * @returns {Object | undefined} `json`, or undefined after printing why it cannot be used
  */
 module.exports.validate = function(type, json, localPath) {
 	let failed = false
+	let hasRojoKey = false
 
-	if (type == 'MainProject') {
-		if (('name' in json) && typeof json.name != 'string') {
-			console.error(jsonError(localPath, json, json, 'name'), yellow('Must be a string'))
-			failed = true
+	/**
+	 * @param {Object} object Where the problem is
+	 * @param {string?} key
+	 * @param {...string} message
+	 */
+	function complain(object, key, ...message) {
+		console.error(object == json && key == undefined ? fileError(localPath) : jsonError(localPath, json, object, key), ...message)
+	}
+
+	/**
+	 * Like complain, for what makes the file unusable.
+	 */
+	function refuse(object, key, ...message) {
+		complain(object, key, ...message)
+		failed = true
+	}
+
+	/**
+	 * @param {Object} object
+	 * @param {string} key
+	 * @param {function(any): boolean} isValid
+	 * @param {string} expected
+	 */
+	function check(object, key, isValid, expected) {
+		if (key in object && !isValid(object[key])) refuse(object, key, yellow(expected))
+	}
+
+	/**
+	 * Like check, for a key that must be there.
+	 */
+	function need(object, key, isValid, expected) {
+		if (key in object) check(object, key, isValid, expected)
+		else refuse(object, undefined, yellow('Missing key'), green(key))
+	}
+
+	/**
+	 * @param {Object} object
+	 * @param {string[]} keys
+	 */
+	function checkUnexpectedKeys(object, keys) {
+		for (const key in object) if (!keys.includes(key)) complain(object, key, yellow('Unexpected key'))
+	}
+
+	/**
+	 * @param {string} key An array of objects
+	 * @param {string[]} itemKeys
+	 * @param {function(Object): void} checkItem
+	 */
+	function checkList(key, itemKeys, checkItem) {
+		check(json, key, Array.isArray, 'Must be an array')
+		if (!Array.isArray(json[key])) return
+		for (const index in json[key]) {
+			check(json[key], index, isObject, 'Must be an object')
+			if (!isObject(json[key][index])) continue
+			checkItem(json[key][index])
+			checkUnexpectedKeys(json[key][index], itemKeys)
+		}
+	}
+
+	/**
+	 * @param {Object} instance
+	 */
+	function checkPath(instance) {
+		const target = instance.$path
+		if (target === '') {
+			complain(instance, '$path', yellow('Is empty, so it leads nowhere'))
+		} else if (!isObject(target)) {
+			check(instance, '$path', isString, 'Must be a string or an object')
+		} else if ('optional' in target && 'package' in target) {
+			refuse(instance, '$path', yellow('Cannot have both keys'), green('$path\\optional'), yellow('and'), green('$path\\package'))
+		} else if ('optional' in target) {
+			check(target, 'optional', isString, 'Must be a string')
+		} else if ('package' in target) {
+			check(target, 'package', isString, 'Must be a string')
+			if (!PACKAGE_TYPES.includes(target.type)) refuse(target, 'type', yellow('Must be repo, zip, lua, luau, rbxm, or rbxmx'))
+		} else {
+			refuse(instance, '$path', yellow('Missing key'), green('$path\\optional'), yellow('or'), green('$path\\package'))
+		}
+	}
+
+	/**
+	 * @param {Object} instance An instance of the tree. Everything inside it is checked as well
+	 */
+	function scan(instance) {
+		// Child projects often come from somebody else and may be made for other tools, so not everything unknown in them is a mistake
+		const complainOrRefuse = type == 'MainProject' ? refuse : complain
+
+		check(instance, '$className', isString, 'Must be a string')
+		check(instance, '$properties', isObject, 'Must be an object')
+		check(instance, '$attributes', isObject, 'Must be an object')
+		check(instance, '$tags', Array.isArray, 'Must be an array')
+		check(instance, '$clearOnSync', isBoolean, 'Must be a boolean')
+		check(instance, '$terrainRegion', isRegion, 'Must be an array that starts with the path of a file')
+		check(instance, '$terrainMaterialColors', isObject, 'Must be an object')
+		if ('$path' in instance) checkPath(instance)
+		for (const property in instance.$properties) {
+			const value = instance.$properties[property]
+			if (Array.isArray(value) && value.length > 1) refuse(instance.$properties, property, yellow('Write this value as a list with one Luau expression, such as [ "Vector3.new(1, 2, 3)" ]'))
 		}
 
-		if (!('port' in json)) {
-			console.error(fileError(localPath), yellow('Missing key'), green('port'))
-			failed = true
-		} else if (typeof json.port != 'number') {
-			console.error(jsonError(localPath, json, json, 'port'), yellow('Must be a number'))
-			failed = true
-		}
-
-		if (!('experienceId' in json)) {
-			console.error(fileError(localPath), yellow('Missing key'), green('experienceId'))
-			failed = true
-		} else if (typeof json.experienceId != 'number') {
-			console.error(jsonError(localPath, json, json, 'experienceId'), yellow('Must be a number'))
-			failed = true
-		}
-
-		if (!('placeId' in json)) {
-			console.error(fileError(localPath), yellow('Missing key'), green('placeId'))
-			failed = true
-		} else if (typeof json.placeId != 'number') {
-			console.error(jsonError(localPath, json, json, 'placeId'), yellow('Must be a number'))
-			failed = true
-		}
-
-		if ('build' in json) {
-			if (typeof json.build != 'string') {
-				console.error(jsonError(localPath, json, json, 'build'), yellow('Must be a string'))
-				failed = true
+		for (const key in instance) {
+			if (key == '$ignoreUnknownInstances') {
+				hasRojoKey = true
+			} else if (key.startsWith('$')) {
+				if (!INSTANCE_KEYS.includes(key)) complainOrRefuse(instance, key, yellow(`Unexpected key; must be one of ${INSTANCE_KEYS.join(', ')}`))
+			} else if (!isObject(instance[key])) {
+				complain(instance, key, yellow('Is not an object, so it is left out'))
+			} else if (key.includes('/')) {
+				refuse(instance, key, yellow('A name cannot contain a slash'))
 			} else {
-				const pathExt = path.parse(json.build).ext.toLowerCase()
-				if (pathExt != '.rbxl' && pathExt != '.rbxlx' && pathExt != '.rbxm' && pathExt != '.rbxmx') {
-					console.error(jsonError(localPath, json, json, 'build'), yellow('Must point to an RBXL, RBXLX, RBXM, or RBXMX file'))
-					failed = true
-				}
-			}
-		}
-
-		if (('collisionGroups' in json) && typeof json.collisionGroups != 'string') {
-			console.error(jsonError(localPath, json, json, 'collisionGroups'), yellow('Must be a string'))
-			failed = true
-		}
-
-		if ('globIgnorePaths' in json) {
-			if (!(typeof json.globIgnorePaths == 'object' && Array.isArray(json.globIgnorePaths))) {
-				console.error(jsonError(localPath, json, json, 'globIgnorePaths'), yellow('Must be an array'))
-				failed = true
-			} else {
-				for (const index in json.globIgnorePaths) {
-					if (typeof json.globIgnorePaths[index] != 'string') {
-						console.error(jsonError(localPath, json, json.globIgnorePaths, index), yellow('Must be a string'))
-						failed = true
-					}
-				}
-			}
-		}
-
-		if ('sourcemapEnabled' in json) {
-			if (!(typeof json.sourcemapEnabled == 'object' && !Array.isArray(json.sourcemapEnabled))) {
-				console.error(jsonError(localPath, json, json, 'sourcemapEnabled'), yellow('Must be an object'))
-				failed = true
-			} else {
-				for (const key in json.sourcemapEnabled) {
-					if (key != 'RBXM'
-						&& key != 'RBXMX'
-					) {
-						console.error(jsonError(localPath, json, json.sourcemapEnabled, key), yellow('Unexpected key'))
-					} else {
-						const value = json.sourcemapEnabled[key]
-						if (typeof value != 'boolean') {
-							console.error(jsonError(localPath, json, json.sourcemapEnabled, key), yellow('Must be a boolean'))
-							failed = true
-						}
-					}
-				}
-			}
-		}
-
-		if ('sources' in json) {
-			if (!(typeof json.sources == 'object' && Array.isArray(json.sources))) {
-				console.error(jsonError(localPath, json, json, 'sources'), yellow('Must be an array'))
-				failed = true
-			} else {
-				for (const index in json.sources) {
-					const source = json.sources[index]
-
-					if (!('name' in source)) {
-						console.error(jsonError(localPath, json, source), yellow('Missing key'), green('name'))
-						failed = true
-					} else if (typeof source.name != 'string') {
-						console.error(jsonError(localPath, json, source, 'name'), yellow('Must be a string'))
-						failed = true
-					}
-
-					if (!('url' in source)) {
-						console.error(jsonError(localPath, json, source), yellow('Missing key'), green('url'))
-						failed = true
-					} else if (typeof source.url != 'string') {
-						console.error(jsonError(localPath, json, source, 'url'), yellow('Must be a string'))
-						failed = true
-					}
-
-					if (!('type' in source)) {
-						console.error(jsonError(localPath, json, source), yellow('Missing key'), green('type'))
-						failed = true
-					} else if (source.type != 'GET' && source.type != 'POST') {
-						console.error(jsonError(localPath, json, source, 'type'), yellow('Must be GET or POST'))
-						failed = true
-					}
-
-					if (!('headers' in source)) {
-						console.error(jsonError(localPath, json, source), yellow('Missing key'), green('headers'))
-						failed = true
-					} else if (!(typeof source.headers == 'object' && !Array.isArray(source.headers))) {
-						console.error(jsonError(localPath, json, source, 'headers'), green('sources.headers'), yellow('must be an object'))
-						failed = true
-					}
-
-					if ('postData' in source) {
-						if (typeof source.postData != 'string' && !(typeof source.postData == 'object' && !Array.isArray(source.postData))) {
-							console.error(jsonError(localPath, json, source, 'postData'), yellow('must be a string or an object'))
-							failed = true
-						} else if (source.type != 'POST') {
-							console.error(jsonError(localPath, json, source, 'postData'), yellow('Cannot use key with POST type'))
-							failed = true
-						}
-					}
-
-					if (!('path' in source)) {
-						console.error(jsonError(localPath, json, source), yellow('Missing key'), green('path'))
-						failed = true
-					} else if (typeof source.path != 'string') {
-						console.error(jsonError(localPath, json, source, 'path'), yellow('Must be a string'))
-						failed = true
-					}
-
-					for (const sourceKey in source) {
-						if (sourceKey != 'name'
-							&& sourceKey != 'url'
-							&& sourceKey != 'type'
-							&& sourceKey != 'headers'
-							&& sourceKey != 'postData'
-							&& sourceKey != 'path'
-						) {
-							console.error(jsonError(localPath, json, source, sourceKey), yellow('Unexpected key'))
-						}
-					}
-				}
-			}
-		}
-
-		if ('jobs' in json) {
-			if (!(typeof json.jobs == 'object' && Array.isArray(json.jobs))) {
-				console.error(jsonError(localPath, json, json, 'jobs'), yellow('Must be an array'))
-				failed = true
-			} else {
-				for (const index in json.jobs) {
-					const job = json.jobs[index]
-
-					if (!('globPath' in job)) {
-						console.error(jsonError(localPath, json, job), yellow('Missing key'), green('globPath'))
-						failed = true
-					} else if (typeof job.globPath != 'string') {
-						console.error(jsonError(localPath, json, job, 'globPath'), yellow('Must be a string'))
-						failed = true
-					}
-
-					if (!('on' in job)) {
-						console.error(jsonError(localPath, json, job), yellow('Missing key'), green('on'))
-						failed = true
-					} else if (!(typeof job.on == 'object' && Array.isArray(job.on))) {
-						console.error(jsonError(localPath, json, job, 'on'), yellow('Must be an array'))
-						failed = true
-					} else {
-						for (const onIndex in job.on) {
-							if (typeof job.on[onIndex] != 'string') {
-								console.error(jsonError(localPath, json, job.on, onIndex), yellow('Must be a string'))
-								failed = true
-							}
-						}
-					}
-
-					if (!('commandName' in job)) {
-						console.error(jsonError(localPath, json, job), yellow('Missing key'), green('commandName'))
-						failed = true
-					} else if (typeof job.commandName != 'string') {
-						console.error(jsonError(localPath, json, job, 'commandName'), yellow('Must be a string'))
-						failed = true
-					}
-
-					for (const jobKey in job) {
-						if (jobKey != 'globPath'
-							&& jobKey != 'on'
-							&& jobKey != 'commandName'
-						) {
-							console.error(jsonError(localPath, json, job, jobKey), yellow('Unexpected key'))
-						}
-					}
-				}
+				scan(instance[key])
 			}
 		}
 	}
 
-	const scanFailed = scan(json, json, localPath)
-	failed = failed || scanFailed
+	need(json, 'tree', isObject, 'Must be an object')
+	if (isObject(json.tree)) scan(json.tree)
+	if (hasRojoKey) complain(json, undefined, green('$ignoreUnknownInstances'), yellow('has no effect. Lync leaves alone what is not in the project, unless'), green('$clearOnSync'), yellow('is true'))
 
-	if (failed) return
-	return json
+	check(json, 'globIgnorePaths', Array.isArray, 'Must be an array')
+	if (Array.isArray(json.globIgnorePaths)) for (const index in json.globIgnorePaths) check(json.globIgnorePaths, index, isString, 'Must be a string')
+
+	if (type == 'MainProject') {
+		checkUnexpectedKeys(json, PROJECT_KEYS)
+		check(json, 'name', isString, 'Must be a string')
+		need(json, 'port', isPort, 'Must be a whole number up to 65535')
+		need(json, 'experienceId', isNumber, 'Must be a number')
+		need(json, 'placeId', isNumber, 'Must be a number')
+		check(json, 'collisionGroups', isString, 'Must be a string')
+		check(json, 'build', isString, 'Must be a string')
+		if (isString(json.build) && !BUILD_EXTENSIONS.includes(path.extname(json.build).toLowerCase())) refuse(json, 'build', yellow('Must point to an RBXL, RBXLX, RBXM, or RBXMX file'))
+
+		for (const key in json.tree) {
+			if (key == '$className' || key == '$ignoreUnknownInstances') continue
+			if (key.startsWith('$')) refuse(json.tree, key, yellow('Must be inside a service, not directly in'), green('tree'))
+			else if (!SERVICES.includes(key)) complain(json.tree, key, yellow('Lync does not know this service; check its spelling'))
+		}
+
+		check(json, 'sourcemapEnabled', isObject, 'Must be an object')
+		if (isObject(json.sourcemapEnabled)) {
+			check(json.sourcemapEnabled, 'RBXM', isBoolean, 'Must be a boolean')
+			check(json.sourcemapEnabled, 'RBXMX', isBoolean, 'Must be a boolean')
+			checkUnexpectedKeys(json.sourcemapEnabled, [ 'RBXM', 'RBXMX' ])
+		}
+
+		checkList('sources', SOURCE_KEYS, (source) => {
+			need(source, 'name', isString, 'Must be a string')
+			need(source, 'url', isString, 'Must be a string')
+			need(source, 'type', value => value == 'GET' || value == 'POST', 'Must be GET or POST')
+			need(source, 'headers', isObject, 'Must be an object')
+			check(source, 'postData', value => isString(value) || isObject(value), 'Must be a string or an object')
+			if ('postData' in source && source.type == 'GET') refuse(source, 'postData', yellow('Cannot use key with GET type'))
+			need(source, 'path', isString, 'Must be a string')
+		})
+
+		checkList('jobs', JOB_KEYS, (job) => {
+			need(job, 'globPath', isString, 'Must be a string')
+			need(job, 'on', Array.isArray, 'Must be an array')
+			need(job, 'commandName', isString, 'Must be a string')
+			if (!Array.isArray(job.on)) return
+			for (const index in job.on) {
+				check(job.on, index, isString, 'Must be a string')
+				if (isString(job.on[index]) && !JOB_EVENTS.includes(job.on[index])) complain(job.on, index, yellow(`Unexpected event; must be one of ${JOB_EVENTS.join(', ')}`))
+			}
+		})
+	}
+
+	if (!failed) return json
 }

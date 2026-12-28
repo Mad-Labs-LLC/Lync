@@ -1,14 +1,18 @@
-name: Build Sample Project
+name: Run Tests and Build Sample Project
 
 on:
   workflow_dispatch:
   push:
     branches:
     - main
-    paths:
-    - '.github/workflows/test-build.yml'
-    - 'Lync/**'
-    - 'Sample/**'
+    paths-ignore:
+    - '**.md'
+  pull_request:
+    paths-ignore:
+    - '**.md'
+
+permissions:
+  contents: read
 
 jobs:
   test-build:
@@ -18,36 +22,46 @@ jobs:
     - name: Download repository
       uses: actions/checkout@v4
 
-    - name: Extract Sample Project
-      run: |
-        mv Lync/ ../LyncBinaries/
-        mv Sample/ ../temp/
-        rm -r *
-        mv -v ../temp/* ./
+    - name: Install Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20
 
     - name: Install Rokit and Lune
       uses: CompeyDev/setup-rokit@v0.2.1
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Install Node
-      uses: actions/setup-node@v4
-      with:
-        node-version: 20
+    - name: Check that Plugin.rbxm is up to date
+      run: lune run Compile_Plugin.lua check
 
-    - name: Install dependencies and pkg
+    - name: Install dependencies
       run: |
-        cd ../LyncBinaries
+        cd Lync
         npm ci
-        npm install -g pkg
+
+    - name: Run the automated tests
+      run: |
+        cd Lync
+        node --test
 
     - name: Compile Lync
       run: |
-        cd ../LyncBinaries
-        pkg package.json --no-bytecode --public-packages "*" --public -t node18-linux-x64 -o lync-linux-x64
+        cd Lync
+        npx --yes pkg@5.8.1 package.json --no-bytecode --public-packages "*" --public --targets node18-linux-x64 --output lync-linux-x64
 
-    - name: Build
+    # With this variable, a program made by pkg is nothing but the Node inside it
+    - name: Run the automated tests with the older Node inside the program
       run: |
-        ../LyncBinaries/lync-linux-x64 build
+        for test in "$PWD"/Lync/test/*.test.js; do
+          PKG_EXECPATH=PKG_INVOKE_NODEJS Lync/lync-linux-x64 "$test"
+        done
 
+    # The Sample downloads packages, and GitHub soon refuses requests without a token.
     # The built place is a CI check only; it is never published to Roblox from here.
+    - name: Build the Sample
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        echo "{ \"GithubAccessToken\": \"$GITHUB_TOKEN\" }" > Lync/lync-config.json
+        Lync/lync-linux-x64 build Sample

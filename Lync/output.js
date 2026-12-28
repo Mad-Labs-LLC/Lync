@@ -5,6 +5,14 @@ const drop2 = '\n └─┬'
 const drop3 = '\n   └──'
 
 /**
+ * @param {string} localPath
+ * @returns {string} With the slashes of this system
+ */
+function nativePath(localPath) {
+	return process.platform == 'win32' ? localPath.replace(/\//g, '\\') : localPath.replace(/\\/g, '/')
+}
+
+/**
  * @param {string} s
  * @returns {string}
  */
@@ -35,37 +43,32 @@ module.exports.green = function(s, hideQuotes) {
  * @returns {string}
  */
 module.exports.cyan = function(s, hideBrackets) {
-	if (process.platform == 'win32') {
-		return hideBrackets && ('\x1b[36m' + s.replace(/\//g, '\\') + '\x1b[0m') || ('\x1b[36m[' + s.replace(/\//g, '\\') + ']\x1b[0m')
-	} else {
-		return hideBrackets && ('\x1b[36m' + s.replace(/\\/g, '/') + '\x1b[0m') || ('\x1b[36m[' + s.replace(/\\/g, '/') + ']\x1b[0m')
+	return '\x1b[36m' + (hideBrackets ? nativePath(s) : `[${nativePath(s)}]`) + '\x1b[0m'
+}
+
+/**
+ * @param {Object} from
+ * @param {Object} to An object somewhere inside `from`, or `from` itself
+ * @returns {string[] | undefined} The keys that lead to it
+ */
+function findKeys(from, to) {
+	if (from == to) return []
+	for (const key in from) {
+		const keys = typeof from[key] == 'object' && findKeys(from[key], to)
+		if (keys) return [ key, ...keys ]
 	}
 }
 
 /**
  * @param {Object} from
  * @param {Object} to
- * @param {string?} append
- * @returns {string}
+ * @param {string?} key
+ * @returns {string} Where in a JSON file something is, such as 'tree\Workspace\$path'
  */
-function iterRelative(from, to, append) {
-	if (from == to) {
-		return append
-	}
-	for (const key in from) {
-		const value = from[key]
-		if (typeof value == 'object') {
-			if (value == to) {
-				return key
-			} else {
-				const next = iterRelative(value, to)
-				if (next != '') {
-					return key + '\\' + next + (append && ('\\' + append) || '')
-				}
-			}
-		}
-	}
-	return ''
+function keyPath(from, to, key) {
+	const keys = findKeys(from, to) || []
+	if (key != undefined) keys.push(key)
+	return keys.join('\\')
 }
 
 /**
@@ -73,11 +76,7 @@ function iterRelative(from, to, append) {
  * @returns {string}
  */
 module.exports.fileError = function(s) {
-	if (process.platform == 'win32') {
-		return module.exports.red('[' + s.replace(/\//g, '\\') + ']') + module.exports.yellow(drop)
-	} else {
-		return module.exports.red('[' + s.replace(/\\/g, '/') + ']') + module.exports.yellow(drop)
-	}
+	return module.exports.red(`[${nativePath(s)}]`) + module.exports.yellow(drop)
 }
 
 /**
@@ -88,9 +87,29 @@ module.exports.fileError = function(s) {
  * @returns {string}
  */
 module.exports.jsonError = function(s, from, to, key) {
-	if (process.platform == 'win32') {
-		return module.exports.red('[' + s.replace(/\//g, '\\') + ']') + module.exports.yellow(drop2) + ' ' + module.exports.green(iterRelative(from, to, key)) + module.exports.yellow(drop3)
-	} else {
-		return module.exports.red('[' + s.replace(/\\/g, '/') + ']') + module.exports.yellow(drop2) + ' ' + module.exports.green(iterRelative(from, to, key)) + module.exports.yellow(drop3)
+	return module.exports.red(`[${nativePath(s)}]`) + module.exports.yellow(drop2) + ' ' + module.exports.green(keyPath(from, to, key)) + module.exports.yellow(drop3)
+}
+
+/**
+ * @param {any[]} items
+ * @returns {string} The first ten of them
+ */
+module.exports.shortList = function(items) {
+	return items.slice(0, 10).join(', ') + (items.length > 10 ? ', . . .' : '')
+}
+
+/**
+ * Runs a function that prints errors, and keeps them back for the caller to print when it is time.
+ * @param {function(): any} func Must not be asynchronous
+ * @returns {{ result: any, errors: string[] }}
+ */
+module.exports.withholdErrors = function(func) {
+	const errors = []
+	const print = console.error
+	console.error = (...message) => errors.push(message.join(' '))
+	try {
+		return { result: func(), errors }
+	} finally {
+		console.error = print
 	}
 }
