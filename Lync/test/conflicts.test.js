@@ -1270,6 +1270,8 @@ test('changes in other files make way for a rebase', async (t) => {
 		assert.equal(me.git('show', `refs/stash:${hut}`).replace(/^.*\0/, ''), 'saved')
 
 		// Also when Lync is closed meanwhile, and somebody else finishes
+		ui.git.follow(() => {}) // It stays in the same process, but does nothing by itself any more
+		await ui.list()
 		me.git('checkout', '-q', '--', 'code.luau')
 		me.git('add', 'N.rbxm')
 		me.git('-c', 'core.editor=:', 'rebase', '--continue')
