@@ -131,16 +131,23 @@ async function install(release) {
  */
 function runInstalled() {
 	return new Promise((_resolve, reject) => {
-		const child = spawn(process.execPath, process.argv.slice(2), { env: ENVIRONMENT, stdio: 'inherit' })
-		child.on('error', reject)
-		child.on('spawn', () => {
-			for (const signal of [ 'SIGINT', 'SIGTERM', 'SIGHUP' ]) {
+		let child;
+		// Before it starts, because one that comes in between would only end this process
+		const signals = [ 'SIGINT', 'SIGTERM', 'SIGHUP' ].map(signal => ({ signal, former: process.listeners(signal) }))
+		for (const { signal } of signals) {
+			process.removeAllListeners(signal)
+			process.on(signal, () => {
+				// On Windows the child gets these itself, and `kill` would not let it clean up
+				if (PLATFORM != 'windows') child.kill(signal)
+			})
+		}
+		child = spawn(process.execPath, process.argv.slice(2), { env: ENVIRONMENT, stdio: 'inherit' })
+		child.on('error', (err) => {
+			for (const { signal, former } of signals) {
 				process.removeAllListeners(signal)
-				process.on(signal, () => {
-					// On Windows the child gets these itself, and `kill` would not let it clean up
-					if (PLATFORM != 'windows') child.kill(signal)
-				})
+				for (const listener of former) process.on(signal, listener)
 			}
+			reject(err)
 		})
 		child.on('exit', (code, signal) => process.exit(signal ? 128 + os.constants.signals[signal] : code))
 	})
